@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/docker/cli/cli/connhelper"
 	"github.com/docker/docker/client"
 )
 
@@ -112,15 +114,34 @@ func buildClient() (*client.Client, error) {
 		fileExists(ca), fileExists(cert), fileExists(key))
 
 	opts := []client.Opt{
-		client.WithHost(host),
 		client.WithAPIVersionNegotiation(),
 	}
 
-	// Configure TLS if certs exist
-	if fileExists(ca) && fileExists(cert) && fileExists(key) {
-		opts = append(opts, client.WithTLSClientConfig(ca, cert, key))
-	} else if skipVerify {
-		l().Infof("[GetClient] skipVerify=true but no certs found")
+	// SSH contexts require a connection helper; the raw SDK transport doesn't
+	// understand ssh:// URLs and would otherwise mangle the user@host into an
+	// invalid HTTP hostname. We embed the SSH dialer in a full http.Client so
+	// it is actually used — WithDialContext alone doesn't override the SDK's
+	// internally-constructed transport.
+	if helper, err := connhelper.GetConnectionHelper(host); err == nil && helper != nil {
+		// WithHost calls sockets.ConfigureTransport which overwrites DialContext
+		// with a plain net.Dialer. We must restore the SSH dialer afterwards with
+		// WithDialContext. WithHTTPClient is still needed to prevent TLS setup.
+		httpClient := &http.Client{
+			Transport: &http.Transport{},
+		}
+		opts = append(opts,
+			client.WithHTTPClient(httpClient),
+			client.WithHost(helper.Host),
+			client.WithDialContext(helper.Dialer),
+		)
+	} else {
+		opts = append(opts, client.WithHost(host))
+		// Configure TLS if certs exist (only meaningful for TCP/HTTPS hosts)
+		if fileExists(ca) && fileExists(cert) && fileExists(key) {
+			opts = append(opts, client.WithTLSClientConfig(ca, cert, key))
+		} else if skipVerify {
+			l().Infof("[GetClient] skipVerify=true but no certs found")
+		}
 	}
 
 	cli, err := client.NewClientWithOpts(opts...)
