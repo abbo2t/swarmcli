@@ -50,6 +50,8 @@ var (
 	snapshot   *SwarmSnapshot
 	// refreshInProgress indicates whether a background refresh goroutine is running.
 	refreshInProgress int32
+	// refreshSnapshotFn is kept as a variable so tests can stub refresh failures.
+	refreshSnapshotFn = RefreshSnapshot
 )
 
 // cacheTTL controls how long we reuse the snapshot before refreshing.
@@ -140,7 +142,7 @@ func RefreshSnapshotAsync() {
 
 	go func() {
 		defer atomic.StoreInt32(&refreshInProgress, 0)
-		if _, err := RefreshSnapshot(); err != nil {
+		if _, err := refreshSnapshotFn(); err != nil {
 			l().Warnf("background snapshot refresh failed: %v", err)
 		}
 	}()
@@ -168,7 +170,15 @@ func GetOrRefreshSnapshot() (*SwarmSnapshot, error) {
 	snapshotMu.RUnlock()
 
 	if s == nil || time.Since(s.Fetched) > cacheTTL {
-		return RefreshSnapshot()
+		fresh, err := refreshSnapshotFn()
+		if err != nil {
+			if s != nil {
+				l().Warnf("snapshot refresh failed; using stale snapshot: %v", err)
+				return s, nil
+			}
+			return nil, err
+		}
+		return fresh, nil
 	}
 	return s, nil
 }

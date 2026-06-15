@@ -4,7 +4,9 @@
 package docker
 
 import (
+	"errors"
 	"testing"
+	"time"
 
 	"github.com/docker/docker/api/types/swarm"
 	"github.com/docker/docker/api/types/system"
@@ -200,4 +202,22 @@ func TestClusterIDFromInfo_EmptyID(t *testing.T) {
 		Swarm: swarm.Info{Cluster: &swarm.ClusterInfo{ID: ""}},
 	}
 	require.Equal(t, "", clusterIDFromInfo(info))
+}
+
+func TestGetOrRefreshSnapshot_UsesStaleSnapshotWhenRefreshFails(t *testing.T) {
+	oldRefresh := refreshSnapshotFn
+	defer func() {
+		refreshSnapshotFn = oldRefresh
+		SetSnapshot(nil)
+	}()
+
+	stale := &SwarmSnapshot{Fetched: time.Now().Add(-(cacheTTL + time.Second))}
+	SetSnapshot(stale)
+	refreshSnapshotFn = func() (*SwarmSnapshot, error) {
+		return nil, errors.New("boom")
+	}
+
+	got, err := GetOrRefreshSnapshot()
+	require.NoError(t, err)
+	require.Same(t, stale, got)
 }
